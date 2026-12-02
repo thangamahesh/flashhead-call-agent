@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FlashHead Live Call</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; font: 15px/1.45 system-ui, sans-serif; background: #111; color: #eee;
+         display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 16px; }
+  #stage { position: relative; width: min(512px, 92vw); aspect-ratio: 1; background: #000; border-radius: 12px; overflow: hidden; }
+  canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
+  #badge { position: absolute; top: 8px; left: 8px; background: #0008; padding: 2px 8px; border-radius: 6px; font-size: 12px; }
+  .row { display: flex; gap: 8px; width: min(512px, 92vw); }
+  button { padding: 10px 18px; border: 0; border-radius: 8px; font-weight: 600; cursor: pointer; }
+  #call { background: #1f9d55; color: #fff; } #call.on { background: #c53030; }
+  #mute { background: #333; color: #eee; }
+  input { flex: 1; padding: 10px; border-radius: 8px; border: 1px solid #333; background: #1a1a1a; color: #eee; }
+  #log { width: min(512px, 92vw); height: 220px; overflow-y: auto; background: #181818; border-radius: 8px; padding: 8px; box-sizing: border-box; }
+  .user { color: #8ecbff; } .agent { color: #b9f6ca; } .status { color: #888; font-size: 12px; }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="cv" width="512" height="512"></canvas><div id="badge">idle</div></div>
+<div class="row">
+  <button id="call">Start call</button>
+  <button id="mute" disabled>Mute</button>
+  <input id="txt" placeholder="…or type a message and press Enter" disabled>
+</div>
+<div id="log"></div>
+<script>
+const $ = (id) => document.getElementById(id);
+const cv = $("cv"), g = cv.getContext("2d"), logEl = $("log"), badge = $("badge");
+let ws = null, ctx = null, micStream = null, micNode = null, muted = false;
+let nextPlay = 0, sources = [], frameQ = [], gen = 0, agentLine = null;
+let stats = { chunks: 0, lastFps: 0 };
+
+function log(cls, text) {
+  if (cls === "agent") {
+    if (!agentLine) { agentLine = document.createElement("div"); agentLine.className = "agent"; agentLine.textContent = "Agent: "; logEl.appendChild(agentLine); }
+    agentLine.textContent += text + " ";
+  } else {
+    const d = document.createElement("div"); d.className = cls;
+    d.textContent = (cls === "user" ? "You: " : "") + text; logEl.appendChild(d);
+  }
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+// ---------- mic: AudioWorklet -> 16 kHz Int16 -> websocket ----------
+const WORKLET = `
+class Mic extends AudioWorkletProcessor {
+  constructor() { super(); this.ratio = sampleRate / 16000; this.acc = 0; this.sum = 0; this.n = 0; this.out = []; }
+  process(inputs) {
+    const ch = inputs[0][0]; if (!ch) return true;
+    for (let i = 0; i < ch.length; i++) {
+      this.sum += ch[i]; this.n++; this.acc += 1;
+      if (this.acc >= this.ratio) {           // box-filter decimation to 16 kHz
+        this.acc -= this.ratio;
+        const v = Math.max(-1, Math.min(1, this.sum / this.n));
+        this.out.push(v < 0 ? v * 0x8000 : v * 0x7fff); this.sum = 0; this.n = 0;
+      }
+    }
+    if (this.out.length >= 320) {             // 20 ms packets
+      const a = Int16Array.from(this.out); this.out = [];
+      this.port.postMessage(a.buffer, [a.buffer]);
+    }
+    return true;
+  }
+}
+registerProcessor("mic", Mic);`;
+
+async function startMic() {
+  micStream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+  const url = URL.createObjectURL(new Blob([WORKLET], { type: "application/javascript" }));
+  await ctx.audioWorklet.addModule(url);
+  const src = ctx.createMediaStreamSource(micStream);
+  micNode = new AudioWorkletNode(ctx, "mic");
+  micNode.port.onmessage = (e) => { if (!muted && ws && ws.readyState === 1) ws.send(e.data); };
+  src.connect(micNode);   // worklet has no output connected -> mic is not played back
+}
+
+// ---------- inbound avatar chunks ----------
+function onChunk(buf) {
+  const dv = new DataView(buf);
+  if (dv.getUint8(0) !== 1) return;
+  const sr = dv.getUint32(1, true), fps = dv.getUint16(5, true), nf = dv.getUint16(7, true), pcmLen = dv.getUint32(9, true);
+  let off = 13;
+  const pcm = new Int16Array(buf.slice(off, off + pcmLen)); off += pcmLen;
+  const jpgs = [];
+  for (let i = 0; i < nf; i++) { const L = dv.getUint32(off, true); off += 4; jpgs.push(new Blob([new Uint8Array(buf, off, L)], { type: "image/jpeg" })); off += L; }
+
+  // schedule audio
+  const ab = ctx.createBuffer(1, pcm.length, sr), ch = ab.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+  const t0 = Math.max(nextPlay, ctx.currentTime + 0.15);
+  const s = ctx.createBufferSource(); s.buffer = ab; s.connect(ctx.destination); s.start(t0);
+  s.onended = () => { sources = sources.filter((x) => x !== s); };
+  sources.push(s); nextPlay = t0 + ab.duration;
+
+  // schedule frames on the same clock
+  const myGen = gen;
+  jpgs.forEach((b, i) => createImageBitmap(b).then((bmp) => {
+    if (myGen !== gen) { bmp.close(); return; }
+    frameQ.push({ t: t0 + i / fps, bmp });
+  }));
+  stats.chunks++; stats.lastFps = fps;
+}
+
+function flush() {                       // barge-in: drop everything already buffered
+  gen++;
+  sources.forEach((s) => { try { s.stop(); } catch {} }); sources = [];
+  frameQ.forEach((f) => f.bmp.close()); frameQ = [];
+  nextPlay = 0; agentLine = null;
+}
+
+function draw() {
+  if (ctx) {
+    const now = ctx.currentTime;
+    frameQ.sort((a, b) => a.t - b.t);
+    let cur = null;
+    while (frameQ.length && frameQ[0].t <= now) { if (cur) cur.bmp.close(); cur = frameQ.shift(); }
+    if (cur) {
+      if (cv.width !== cur.bmp.width) { cv.width = cur.bmp.width; cv.height = cur.bmp.height; }
+      g.drawImage(cur.bmp, 0, 0); cur.bmp.close();
+    }
+    const lead = Math.max(0, nextPlay - now);
+    badge.textContent = ws ? `live · buffer ${lead.toFixed(2)}s · chunks ${stats.chunks}` : "idle";
+  }
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+
+// ---------- call control ----------
+async function startCall() {
+  if (location.protocol === "file:")
+    throw "this page must be opened from the agent server (https://<POD_ID>-7860.proxy.runpod.net), not as a local file";
+  ctx = new AudioContext();
+  await ctx.resume();
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+  ws.binaryType = "arraybuffer";
+  ws.onmessage = (e) => {
+    if (typeof e.data !== "string") return onChunk(e.data);
+    const m = JSON.parse(e.data);
+    if (m.type === "user") { agentLine = null; log("user", m.text); }
+    else if (m.type === "agent") log("agent", m.text);
+    else if (m.type === "agent_done") agentLine = null;
+    else if (m.type === "flush") { flush(); log("status", m.text); }
+    else if (m.type === "status") log("status", m.text);
+  };
+  ws.onclose = () => { log("status", "disconnected"); endCall(); };
+  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej("cannot reach the agent server at " + location.host + " (is `bash flashhead.sh` running on the pod?)"); });
+  await startMic();
+  $("call").textContent = "End call"; $("call").classList.add("on");
+  $("mute").disabled = false; $("txt").disabled = false;
+}
+
+function endCall() {
+  if (ws) { ws.onclose = null; try { ws.close(); } catch {} ws = null; }
+  if (micStream) micStream.getTracks().forEach((t) => t.stop());
+  micStream = null; micNode = null; flush();
+  if (ctx) { ctx.close(); ctx = null; }
+  $("call").textContent = "Start call"; $("call").classList.remove("on");
+  $("mute").disabled = true; $("txt").disabled = true;
+}
+
+$("call").onclick = () => (ws ? endCall() : startCall().catch((e) => { log("status", "error: " + e); endCall(); }));
+$("mute").onclick = () => { muted = !muted; $("mute").textContent = muted ? "Unmute" : "Mute"; };
+$("txt").onkeydown = (e) => {
+  if (e.key === "Enter" && e.target.value.trim() && ws) {
+    ws.send(JSON.stringify({ type: "text", text: e.target.value.trim() })); e.target.value = "";
+  }
+};
+</script>
+</body>
+</html>
