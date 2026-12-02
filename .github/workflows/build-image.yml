@@ -14,6 +14,11 @@ on:
       - call_agent/**
       - .github/workflows/build-image.yml
 
+# A newer push cancels an older build still running.
+concurrency:
+  group: build-image
+  cancel-in-progress: true
+
 permissions:
   contents: read
   packages: write

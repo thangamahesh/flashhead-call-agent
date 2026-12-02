@@ -73,10 +73,12 @@ setup() {
   pip install gradio==5.50.0
 
   echo "==> FlashAttention 2.8.0.post2"
-  pip install flash_attn==2.8.0.post2 --no-build-isolation
+  python -c "import flash_attn" 2>/dev/null && echo "already installed" ||     pip install flash_attn==2.8.0.post2 --no-build-isolation
 
   echo "==> SageAttention 2.2.0"
-  if ! pip install sageattention==2.2.0 --no-build-isolation; then
+  if python -c "import sageattention" 2>/dev/null; then
+    echo "already installed"
+  elif ! pip install sageattention==2.2.0 --no-build-isolation; then
     echo "PyPI build failed -> building SageAttention from source"
     rm -rf /tmp/SageAttention
     git clone https://github.com/thu-ml/SageAttention.git /tmp/SageAttention
@@ -93,7 +95,8 @@ setup() {
   pip install torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cu128
 
   echo "==> Weights (Lite only: Model_Lite + VAE_LTX; skips Model_Pro and VAE_Wan)"
-  pip install "huggingface_hub[cli]"
+  # RunPod images set HF_HUB_ENABLE_HF_TRANSFER=1, which fails unless hf_transfer is installed.
+  pip install "huggingface_hub[cli]" hf_transfer
   huggingface-cli download Soul-AILab/SoulX-FlashHead-1_3B --local-dir models/SoulX-FlashHead-1_3B \
     --include "Model_Lite/*" "VAE_LTX/*" "config.json" "model_index.json"
   huggingface-cli download facebook/wav2vec2-base-960h --local-dir models/wav2vec2-base-960h
