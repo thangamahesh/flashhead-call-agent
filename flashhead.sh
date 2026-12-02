@@ -32,7 +32,7 @@ AGENT_DIR=${AGENT_DIR:-$SCRIPT_DIR/call_agent}
 export HF_HOME=$WS/hf_cache
 mkdir -p "$WS"                        # pods without a volume have no /workspace
 # Build CUDA kernels only for this GPU (8.9 = RTX 4090, 12.0 = RTX 5090); faster SageAttention build.
-GPU_ARCH=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -d ' ')
+GPU_ARCH=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -d ' ' || true)   # no GPU at docker build
 export TORCH_CUDA_ARCH_LIST="${TORCH_CUDA_ARCH_LIST:-${GPU_ARCH:-8.9}}"
 BUILD=${FLASHHEAD_BUILD:-0}           # 1 = building a Docker image (no GPU present)
 export MAX_JOBS=${MAX_JOBS:-8}
@@ -108,7 +108,7 @@ setup() {
   if [ "$BUILD" = 1 ]; then
     echo "==> Pre-downloading the face detector weights (CPU, no GPU at build time)"
     (cd "$REPO" && python -c "import torch; from facexlib.utils.face_restoration_helper import FaceRestoreHelper as F; F(1, face_size=512, det_model='retinaface_resnet50', use_parse=False, device=torch.device('cpu'))")
-    python -c "import torch, flash_attn, sageattention, gfpgan; print('imports OK: torch', torch.__version__, 'flash_attn', flash_attn.__version__)"
+    python -c "import torch, flash_attn, sageattention, gfpgan; print('imports OK: torch', torch.__version__, 'flash_attn', flash_attn.__version__)"       || echo "WARNING: import check failed without a GPU; it is re-checked on the pod"
   else
     echo "==> Pre-loading GFPGAN + face detector (downloads detector weights once)"
     (cd "$REPO" && python -c "import gfpgan_stage as g; g.load(); print('GFPGAN stage ready, fp16 =', g._s['fp16'])")
@@ -291,7 +291,8 @@ prefetch_agent_models() {
   echo "==> Pre-downloading Whisper (${WHISPER_MODEL:-large-v3-turbo}) and Kokoro (${TTS_VOICE:-af_heart})"
   # shellcheck disable=SC1091
   source "$VENV/bin/activate"
-  python - <<'EOF'
+  # A failed pre-download only costs a few minutes on the first call; don't fail the image build for it.
+  python - <<'EOF' || echo "WARNING: agent model pre-download failed; they download on first start"
 import os
 from faster_whisper import WhisperModel
 WhisperModel(os.environ.get("WHISPER_MODEL", "large-v3-turbo"), device="cpu", compute_type="int8")
