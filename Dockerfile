@@ -1,7 +1,7 @@
 # FlashHead Lite + SageAttention + GFPGAN + live call agent, fully pre-installed.
 # A pod started from this image skips the 30-45 min setup: everything lives in /opt/flashhead.
 #
-# Build (no GPU needed):  docker build -t <dockerhub-user>/flashhead-call-agent:latest .
+# Built by .github/workflows/build-image.yml -> ghcr.io/<owner>/flashhead-call-agent:latest (no GPU needed)
 FROM runpod/pytorch:2.2.0-cu1281-torch280-ubuntu2404
 
 # GPUs to compile CUDA kernels for: 8.9 = RTX 4090 / L40S / 6000 Ada, 12.0 = RTX 5090 / PRO 6000.
