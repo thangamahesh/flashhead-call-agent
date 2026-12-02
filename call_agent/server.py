@@ -368,9 +368,28 @@ def index():
     return FileResponse(os.path.join(HERE, "index.html"))
 
 
+# pod-start.sh stops the pod after IDLE_STOP_MIN minutes without a call; a live call keeps this file fresh.
+ACTIVITY_FILE = os.environ.get("ACTIVITY_FILE", "/tmp/flashhead_activity")
+
+
+def mark_activity():
+    try:
+        with open(ACTIVITY_FILE, "a"):
+            os.utime(ACTIVITY_FILE, None)
+    except OSError:
+        pass
+
+
+async def _heartbeat():
+    while True:
+        mark_activity()
+        await asyncio.sleep(30)
+
+
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
     await ws.accept()
+    heartbeat = asyncio.create_task(_heartbeat())
     loop = asyncio.get_running_loop()
     # one call at a time: stop the previous avatar stream
     if ACTIVE["call"] is not None:
@@ -397,6 +416,8 @@ async def ws_endpoint(ws: WebSocket):
     except WebSocketDisconnect:
         pass
     finally:
+        heartbeat.cancel()
+        mark_activity()          # idle timer restarts from the end of the call
         if call.turn_task and not call.turn_task.done():
             call.turn_task.cancel()
         call.stop.set()

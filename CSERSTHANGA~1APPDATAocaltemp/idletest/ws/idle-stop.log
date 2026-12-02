@@ -1,0 +1,4 @@
+Wed Dec  2 19:33:13 UTC 2026 no call for 0 min -> stopping pod testpod
+Wed Dec  2 19:33:13 UTC 2026 no call for 0 min -> stopping pod testpod
+FAKE runpodctl stop pod testpod
+FAKE runpodctl stop pod testpod
