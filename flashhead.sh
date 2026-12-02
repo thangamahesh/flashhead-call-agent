@@ -117,7 +117,7 @@ setup() {
     python - <<'EOF'
 import torch, flash_attn, sageattention, gfpgan
 print("torch", torch.__version__, "cuda", torch.version.cuda, "gpu", torch.cuda.get_device_name(0))
-print("flash_attn", flash_attn.__version__, "| sageattention OK | gfpgan", gfpgan.__version__)
+print("flash_attn", flash_attn.__version__, "| sageattention OK | gfpgan OK")
 EOF
   fi
   touch "$DONE_MARK"
@@ -397,7 +397,8 @@ fi
 
 case "$MODE" in
   agent) run_agent ;;
+  agent-setup) setup_agent; prefetch_agent_models ;;   # agent deps + Whisper/Kokoro weights, no API key needed
   call) run_call ;;
   file) run_file "$@" ;;
-  *) echo "unknown mode '$MODE' (use: agent | call | file | setup | build)"; exit 1 ;;
+  *) echo "unknown mode '$MODE' (use: agent | agent-setup | call | file | setup | build)"; exit 1 ;;
 esac
