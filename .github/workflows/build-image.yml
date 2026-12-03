@@ -39,6 +39,18 @@ jobs:
           sudo systemctl start docker
           df -h / /mnt
 
+      - name: Add 16 GB swap (CUDA kernel compiles need more than the runner's 16 GB RAM)
+        run: |
+          sudo swapoff -a || true
+          sudo rm -f /mnt/swapfile
+          # Swap on the root disk: /mnt holds Docker's ~40 GB of image layers.
+          sudo fallocate -l 16G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
+          df -h / /mnt
+
       - uses: actions/checkout@v4
 
       - uses: docker/login-action@v3
