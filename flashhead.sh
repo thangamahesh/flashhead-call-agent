@@ -297,9 +297,9 @@ import os
 from faster_whisper import WhisperModel
 WhisperModel(os.environ.get("WHISPER_MODEL", "large-v3-turbo"), device="cpu", compute_type="int8")
 from kokoro import KPipeline
-p = KPipeline(lang_code=os.environ.get("TTS_LANG", "a"), device="cpu")
+p = KPipeline(lang_code=os.environ.get("TTS_LANG", "a"), repo_id="hexgrad/Kokoro-82M", device="cpu")
 p.load_voice(os.environ.get("TTS_VOICE", "af_heart"))
-list(p("Hello, the avatar is ready."))      # also pulls the spaCy/G2P data on first use
+list(p("Hello, the avatar is ready.", voice=os.environ.get("TTS_VOICE", "af_heart")))      # also pulls the spaCy/G2P data on first use
 print("agent models cached")
 EOF
 }
